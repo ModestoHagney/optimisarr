@@ -235,9 +235,9 @@ public sealed class VerificationService(
             var keptAudioTracks = KeptAudioTracks(originalProbe, reference.RemovedAudioStreamIndexes);
             var requirePictureRetention = clip is null && reference.Kind == MediaKind.Video && reference.FrameRate is null;
             var sourceDecodedFrames = remoteEvidence?.SourceDecodedFrameCount ?? (requirePictureRetention && inspectFullFile
-                ? await timestamps.CountDecodedFramesAsync(reference.Path, cancellationToken) : null);
+                ? await timestamps.CountDecodedFramesAsync(reference.Path, cancellationToken, vmafAcceleration) : null);
             var candidateDecodedFrames = remoteEvidence?.CandidateDecodedFrameCount ?? (requirePictureRetention && inspectFullFile
-                ? await timestamps.CountDecodedFramesAsync(outputPath, cancellationToken) : null);
+                ? await timestamps.CountDecodedFramesAsync(outputPath, cancellationToken, vmafAcceleration) : null);
 
             // VMAF is expensive (a second full decode of both files), so run it only for
             // video that was actually re-encoded. Remuxes preserve the encoded frames, while

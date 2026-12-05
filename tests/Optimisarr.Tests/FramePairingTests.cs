@@ -46,4 +46,74 @@ public class FramePairingTests
     {
         Assert.Equal(fits, FramePairing.FitsWithin(["-nostdin", "-lavfi", filter, "-f", "null", "-"], frames));
     }
+
+    [Fact]
+    public void A_hardware_count_decodes_on_the_jobs_gpu_without_retiming_frames()
+    {
+        Assert.Equal(
+            ["-nostdin", "-v", "error", "-hwaccel", "qsv", "-hwaccel_output_format", "qsv", "-i", "/media/a.mkv",
+             "-map", "0:V:0", "-fps_mode", "passthrough", "-f", "null", "-progress", "pipe:1", "-nostats", "-"],
+            FramePairing.HardwareCountArguments("/media/a.mkv", VmafAcceleration.Qsv));
+        Assert.Equal(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+            FramePairing.HardwareCountArguments("/media/a.mkv", VmafAcceleration.Cuda)!.Skip(3).Take(4));
+        Assert.Equal(["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"],
+            FramePairing.HardwareCountArguments("/media/a.mkv", VmafAcceleration.Vaapi)!.Skip(3).Take(6));
+    }
+
+    [Fact]
+    public void A_job_without_a_gpu_path_has_no_hardware_count()
+    {
+        Assert.Null(FramePairing.HardwareCountArguments("/media/a.mkv", VmafAcceleration.None));
+    }
+
+    [Theory]
+    [InlineData("frame=120\nprogress=continue\nframe=34046\nprogress=end\n", 34046)]
+    [InlineData("frame=120\nprogress=continue\n", null)]
+    [InlineData("progress=end\n", null)]
+    [InlineData("frame=N/A\nprogress=end\n", null)]
+    public void A_hardware_count_is_read_only_from_a_finished_progress_report(string output, int? expected)
+    {
+        Assert.Equal(expected, FramePairing.ParseProgressCount(output));
+    }
+
+    [PosixFact]
+    public async Task A_failed_hardware_count_falls_back_to_ffprobe()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optimisarr-frame-count-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var ffmpeg = Tool(root, "ffmpeg", "import sys; sys.stderr.write('Device creation failed\\n'); sys.exit(1)");
+            var ffprobe = Tool(root, "ffprobe", "print('34046')");
+            var count = await new TimestampIntegrityCheck(ffprobe, ffmpeg)
+                .CountDecodedFramesAsync("/media/a.mkv", CancellationToken.None, VmafAcceleration.Qsv);
+            Assert.Equal(34046, count);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [PosixFact]
+    public async Task A_hardware_count_is_used_when_the_gpu_decodes()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "optimisarr-frame-count-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var ffmpeg = Tool(root, "ffmpeg", "print('frame=42965\\nprogress=end')");
+            var ffprobe = Tool(root, "ffprobe", "import sys; sys.exit(1)");
+            var count = await new TimestampIntegrityCheck(ffprobe, ffmpeg)
+                .CountDecodedFramesAsync("/media/a.mkv", CancellationToken.None, VmafAcceleration.Qsv);
+            Assert.Equal(42965, count);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static string Tool(string root, string name, string script)
+    {
+        var path = Path.Combine(root, name);
+        File.WriteAllText(path, TestPython.Shebang + script + "\n");
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return path;
+    }
 }

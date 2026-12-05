@@ -37,10 +37,13 @@ public sealed class TimestampIntegrityCheck
     // primary video selection. Lowercase v:0 can measure a single cover-art packet instead.
     public const string MovingPictureStreamSpecifier = "V:0";
     private readonly string _ffprobe;
+    private readonly string? _ffmpeg;
 
-    public TimestampIntegrityCheck(string? ffprobeCommand = null)
+    /// <param name="ffmpegCommand">An ffmpeg that can decode on the server's GPU, used only to count frames.</param>
+    public TimestampIntegrityCheck(string? ffprobeCommand = null, string? ffmpegCommand = null)
     {
         _ffprobe = string.IsNullOrWhiteSpace(ffprobeCommand) ? "ffprobe" : ffprobeCommand;
+        _ffmpeg = string.IsNullOrWhiteSpace(ffmpegCommand) ? null : ffmpegCommand;
     }
 
     public async Task<TimestampCheckResult> CheckAsync(string path, CancellationToken cancellationToken)
@@ -60,23 +63,38 @@ public sealed class TimestampIntegrityCheck
         CancellationToken cancellationToken)
         => await CheckAsync(path, "a:0", false, cancellationToken);
 
-    public async Task<int?> CountDecodedFramesAsync(string path, CancellationToken cancellationToken)
+    /// <summary>
+    /// Counts decoded pictures on the GPU when the job has a hardware path and an ffmpeg to use it,
+    /// and on the CPU with ffprobe otherwise or when that fails. A wrong count cannot pass a bad
+    /// encode: unequal counts only keep timestamp pairing (see <see cref="FramePairing"/>).
+    /// </summary>
+    public async Task<int?> CountDecodedFramesAsync(
+        string path, CancellationToken cancellationToken, VmafAcceleration acceleration = VmafAcceleration.None)
+    {
+        if (_ffmpeg is not null && FramePairing.HardwareCountArguments(path, acceleration) is { } hardware
+            && await RunCountAsync(_ffmpeg, hardware, FramePairing.ParseProgressCount, cancellationToken) is { } counted)
+            return counted;
+        return await RunCountAsync(_ffprobe, FramePairing.CountArguments(path), FramePairing.ParseCount, cancellationToken);
+    }
+
+    private static async Task<int?> RunCountAsync(
+        string tool, IReadOnlyList<string> arguments, Func<string, int?> parse, CancellationToken cancellationToken)
     {
         try
         {
-            using var process = new Process { StartInfo = new ProcessStartInfo(_ffprobe)
+            using var process = new Process { StartInfo = new ProcessStartInfo(tool)
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true
             } };
-            foreach (var argument in FramePairing.CountArguments(path))
+            foreach (var argument in arguments)
                 process.StartInfo.ArgumentList.Add(argument);
             process.Start();
             using var stop = cancellationToken.Register(() => KillQuietly(process));
             var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var error = process.StandardError.ReadToEndAsync(cancellationToken);
             await Task.WhenAll(output, error, process.WaitForExitAsync(cancellationToken));
-            return process.ExitCode == 0 ? FramePairing.ParseCount(await output) : null;
+            return process.ExitCode == 0 ? parse(await output) : null;
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
