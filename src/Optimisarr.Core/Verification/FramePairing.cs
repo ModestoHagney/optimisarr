@@ -42,7 +42,7 @@ public static class FramePairing
             VmafAcceleration.Cuda => HardwareCount(file, ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]),
             VmafAcceleration.Qsv => HardwareCount(file, ["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"]),
             VmafAcceleration.Vaapi => HardwareCount(file,
-                ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"]),
+                ["-hwaccel", "vaapi", "-hwaccel_device", QualityScoreCommandBuilder.DefaultRenderDevice, "-hwaccel_output_format", "vaapi"]),
             _ => null,
         };
 
