@@ -334,19 +334,48 @@ public sealed class TimestampIntegrityCheck
         "-show_entries", "packet=pts_time,dts_time,duration_time", "-of", "csv=p=0", path
     ];
 
+    /// <summary>
+    /// Reads every video packet's exact presentation time, or null when the file cannot supply them
+    /// all. Metadata only, like the timestamp check, and equally a pass over the whole file.
+    /// </summary>
+    public async Task<FramePresentationTimes?> ReadPresentationTimesAsync(string path, CancellationToken cancellationToken) =>
+        await ScanAsync(path, FramePresentationTimes.Arguments(path), FramePresentationTimes.ParseAsync, cancellationToken)
+            is (0, var times) ? times : null;
+
     private async Task<TimestampCheckResult> CheckAsync(
         string path,
         string streamSpecifier,
         bool generateMissingPts,
         CancellationToken cancellationToken)
     {
-        if (!File.Exists(path))
+        // No readable timestamps (probe failed or the stream carries none) means we have
+        // no evidence to judge, so abstain rather than fail the output.
+        if (await ScanAsync(path, Arguments(path, streamSpecifier, generateMissingPts),
+                PacketTimestampParser.ParseAsync, cancellationToken) is not (0, { TimestampCount: > 0 } integrity))
         {
             return TimestampCheckResult.NotMeasured;
         }
 
-        TimestampIntegrity integrity;
-        int exitCode;
+        return new TimestampCheckResult(
+            true,
+            integrity.NonMonotonicCount,
+            integrity.FirstRegressionDetail,
+            integrity.LastPresentationSeconds,
+            integrity.TimestampCount,
+            integrity.FirstPresentationSeconds);
+    }
+
+    /// <summary>Runs ffprobe over a file and parses its output as it arrives; null when it could not run.</summary>
+    private async Task<(int ExitCode, T Result)?> ScanAsync<T>(
+        string path,
+        IReadOnlyList<string> arguments,
+        Func<TextReader, CancellationToken, Task<T>> parse,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
 
         try
         {
@@ -359,7 +388,7 @@ public sealed class TimestampIntegrityCheck
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            foreach (var argument in Arguments(path, streamSpecifier, generateMissingPts))
+            foreach (var argument in arguments)
                 process.StartInfo.ArgumentList.Add(argument);
 
             using var trace = ToolTrace.Start(process.StartInfo);
@@ -367,9 +396,10 @@ public sealed class TimestampIntegrityCheck
 
             var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
 
+            T result;
             try
             {
-                integrity = await PacketTimestampParser.ParseAsync(process.StandardOutput, cancellationToken);
+                result = await parse(process.StandardOutput, cancellationToken);
                 await process.WaitForExitAsync(cancellationToken);
             }
             catch (OperationCanceledException)
@@ -378,28 +408,13 @@ public sealed class TimestampIntegrityCheck
                 throw;
             }
 
-            exitCode = process.ExitCode;
-            trace.Completed(exitCode, await stderrTask);
+            trace.Completed(process.ExitCode, await stderrTask);
+            return (process.ExitCode, result);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return TimestampCheckResult.NotMeasured;
+            return null;
         }
-
-        // No readable timestamps (probe failed or the stream carries none) means we have
-        // no evidence to judge, so abstain rather than fail the output.
-        if (exitCode != 0 || integrity.TimestampCount == 0)
-        {
-            return TimestampCheckResult.NotMeasured;
-        }
-
-        return new TimestampCheckResult(
-            true,
-            integrity.NonMonotonicCount,
-            integrity.FirstRegressionDetail,
-            integrity.LastPresentationSeconds,
-            integrity.TimestampCount,
-            integrity.FirstPresentationSeconds);
     }
 
     private static void KillQuietly(Process process)

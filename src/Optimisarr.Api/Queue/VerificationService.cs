@@ -124,7 +124,8 @@ public sealed class VerificationService(
     ImagePerceptualObservationService? imagePerceptualQuality = null,
     SilenceDetectService? silence = null,
     KeptAudioComparisonService? keptAudio = null,
-    MusicTagService? musicTags = null)
+    MusicTagService? musicTags = null,
+    ILogger<VerificationService>? logger = null)
 {
     public async Task<VerificationOutcome> VerifyAsync(
         OriginalSnapshot original,
@@ -273,6 +274,10 @@ public sealed class VerificationService(
                 var pairDecodedFrames = clip is null && reference.FrameRate is null
                     && FramePairing.Applies(
                         sourceDecodedFrames, candidateDecodedFrames);
+                var windowSeek = pairDecodedFrames && windows[0] != VmafWindow.Full
+                    ? await ProveWindowSeekAsync(
+                        reference, outputPath, originalProbe, outputProbe, sourceDecodedFrames!.Value, cancellationToken)
+                    : null;
                 var measurements = new List<QualityResult>(windows.Count);
                 for (var index = 0; index < windows.Count; index++)
                 {
@@ -306,6 +311,7 @@ public sealed class VerificationService(
                         // reference by its own index rule and keeps the timestamp path.
                         pairDecodedFrames,
                         pairDecodedFrames ? sourceDecodedFrames : null,
+                        windowSeek,
                         progress,
                         cancellationToken));
                 }
@@ -678,6 +684,38 @@ public sealed class VerificationService(
                 ? originalProbe.VideoDurationSeconds
                 : fallbackDurationSeconds;
 
+    /// <summary>Decides whether sampled VMAF windows may be sought, and records why in the job's log.</summary>
+    private async Task<FrameWindowSeek?> ProveWindowSeekAsync(
+        OriginalSnapshot reference,
+        string outputPath,
+        MediaProbeResult originalProbe,
+        MediaProbeResult outputProbe,
+        int decodedFrames,
+        CancellationToken cancellationToken)
+    {
+        var objection = FrameWindowSeek.Objection(originalProbe, outputProbe,
+            reference.Deinterlaced || reference.Denoised != Optimisarr.Core.Queue.NoiseReduction.Off);
+        if (objection is null)
+        {
+            var seek = FrameWindowSeek.Prove(
+                await timestamps.ReadPresentationTimesAsync(reference.Path, cancellationToken),
+                await timestamps.ReadPresentationTimesAsync(outputPath, cancellationToken),
+                decodedFrames,
+                originalProbe.ContainerStartSeconds!.Value,
+                outputProbe.ContainerStartSeconds!.Value);
+            if (seek is not null)
+            {
+                logger?.LogInformation(
+                    "VMAF samples seek straight to their frames: both files hold {Frames} pictures at identical times", decodedFrames);
+                return seek;
+            }
+            objection = "the files' frame times are not proved identical";
+        }
+
+        logger?.LogInformation("VMAF samples decode both files from the beginning: {Reason}", objection);
+        return null;
+    }
+
     private static async Task<QualityResult> MeasureQualityAsync(
         OriginalSnapshot reference,
         string outputPath,
@@ -696,6 +734,7 @@ public sealed class VerificationService(
         VerificationPolicy policy,
         bool pairFramesByNumber,
         int? referenceFrameCount,
+        FrameWindowSeek? windowSeek,
         IProgress<double>? qualityProgress,
         CancellationToken cancellationToken)
     {
@@ -727,6 +766,7 @@ public sealed class VerificationService(
             DistortedContainerLeadSeconds: distortedContainerLeadSeconds,
             PairFramesByNumber: pairFramesByNumber,
             ReferenceFrameCount: referenceFrameCount,
+            WindowSeek: windowSeek,
             ReferenceVideoCodec: originalProbe.VideoCodec,
             ModelVersion: reference.VmafModel ?? QualityScoreCommandBuilder.LegacyModelVersionFor(
                 reference.Crop?.Width ?? originalProbe.Width.Value, reference.Crop?.Height ?? originalProbe.Height.Value),

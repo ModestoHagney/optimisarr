@@ -168,7 +168,8 @@ alternative and select it only after measuring both counts. Missing or unequal c
 the previous comparison, and the picture-retention gate still fails. Previews and intentional
 frame-rate conversions retain their own preparation. Sampled windows also select absolute decoded
 picture indices on both inputs, for every codec.
-They decode from the beginning and do not choose an offset by maximising a visual score. This
+They decode from the beginning, except for the proved server case below, and do not choose an
+offset by maximising a visual score. This
 prevents independent seek boundaries from changing the first picture and preserves evidence of
 actual duplicated/replaced pictures even when total counts match. Timing and quality remain
 separate checks; equal counts alone do not prove identity.
@@ -485,10 +486,24 @@ comparisons never change production alignment or authorise replacement.
 
 VC-1 Matroska regression: a retained equal-frame candidate scored 9.49 in a sought 10-second
 window and 94.25 when decoded sequentially. Three absolute-frame windows scored 94–95.
-The shared production command now avoids input seeking for all complete, equal-frame
-comparisons (#406), including H.264 and 50 fps sources. Sequential comparison costs more decoding
+The shared production command avoids input seeking for equal-frame comparisons (#406),
+including H.264 and 50 fps sources, unless the server proves that seeking selects the same
+pictures (#671). Sequential comparison costs more decoding
 time, especially for late windows; VMAF still assesses only the selected window, and no alignment
 probes are run for this deterministic path. Disposable cut clips retain their own policy.
+
+The server's final verification seeks to a sampled window only when all of these hold:
+
+- both files are MKV with a known constant frame rate and a known container start;
+- neither file is VC-1, HDR or Dolby Vision;
+- the encode was not deinterlaced or noise-reduced, because those filters read earlier pictures;
+- both decoded counts are equal and match the number of video packets;
+- every video packet time is identical in both files, compared as stored without rounding.
+
+Each input then seeks to midway between the window's first picture and the one before it, less
+that file's own container start. The software confirmation uses the same seek. Every other pair
+decodes from the beginning, and the job log records which path was used and why. Remote workers
+do not use this seek.
 
 The local server's five-minute idle watchdog counts advancing decoded-frame counters while
 each input approaches a sequential sample. Counters stop at the sample boundary, where actual

@@ -8,6 +8,8 @@
 - Make the language selector searchable (matching endonyms, English names, locale codes, and diacritic-free queries) and add crisp inline SVG flags next to each language, with an explicit no-matches state and pinned search bar. No migration.
 - Add Vietnamese (`vi`, **Tiếng Việt**) language support across the web interface, including the language selector, automatic browser locale detection and locale completeness checks. No migration.
 
+- Seek straight to the sampled VMAF windows during final verification on the server, instead of decoding both files from the beginning, when the source and output are proved to hold the same frames at identical times (#671). This applies to constant-frame-rate, SDR MKV pairs with equal decoded frame counts, and compares the same frame numbers as before, including when a window is scored again in software. Anything else (MP4, variable frame rate, VC-1, HDR, deinterlaced or noise-reduced encodes, or frame times that differ at all) still decodes from the beginning, and the job log says which was used and why. Remote workers are unchanged. No migration.
+
 ## 0.2.31 - 2026-12-21
 
 - Skip jobs whose post-verification auto-replace is already in progress during the periodic auto-replace reconciliation sweep, remove the redundant `already completed by another caller` debug log entry from job logs, and use compact icon buttons for **Copy** and **Download** in the log dialog. No migration.
