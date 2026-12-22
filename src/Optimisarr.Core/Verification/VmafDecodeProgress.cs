@@ -15,7 +15,7 @@ internal static class VmafDecodeProgress
     {
         if (!QualityScoreCommandBuilder.UsesAbsoluteFramePairing(context) || context.MeasureDurationSeconds is not > 0
             // A sought window has no lead-in to report: its first decoded frames are already scored.
-            || QualityScoreCommandBuilder.WindowSeeks(context) is not null)
+            || QualityScoreCommandBuilder.WindowSeekSeconds(context) is not null)
             return new(command, 0, 0);
 
         var referenceEnd = Math.Max(0, (long)Math.Round(context.ReferenceStartSeconds!.Value * context.ReferenceFrameRate!.Value));

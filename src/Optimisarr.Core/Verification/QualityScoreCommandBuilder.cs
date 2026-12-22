@@ -188,12 +188,12 @@ public static class QualityScoreCommandBuilder
             || context.ReferenceStartSeconds is not null && context.DistortedStartSeconds is not null
                 && context.MeasureDurationSeconds is > 0);
 
-    /// <summary>The input seeks that reach an absolute frame window directly, or null when both files decode from the beginning.</summary>
-    internal static (double Source, double Candidate)? WindowSeeks(QualityMeasurementContext context) =>
+    /// <summary>The stored time both inputs seek to for an absolute frame window, or null when they decode from the beginning.</summary>
+    internal static double? WindowSeekSeconds(QualityMeasurementContext context) =>
         context.WindowSeek is { } seek && UsesAbsoluteFramePairing(context)
             && context.MeasureDurationSeconds is > 0
             && context.ReferenceStartSeconds == context.DistortedStartSeconds
-            ? seek.InputSeeksTo(FrameWindow(context, context.ReferenceStartSeconds!.Value).First)
+            ? seek.InputSeekTo(FrameWindow(context, context.ReferenceStartSeconds!.Value).First)
             : null;
 
     private const int SampleSeekPrerollSeconds = 5;
@@ -277,7 +277,7 @@ public static class QualityScoreCommandBuilder
         // away a genuinely duplicated or missing picture (#406).
         var absoluteWindow = pairFrames && !completeFramePairing;
         // The same absolute indices, reached by seeking when the files' frame times are proved identical.
-        var windowSeeks = WindowSeeks(context);
+        var windowSeek = WindowSeekSeconds(context);
         // A cleaned reference is named in the report, because the score then says nothing about the cleaning itself.
         if (context.ReferenceDenoise != Queue.NoiseReduction.Off)
         {
@@ -288,27 +288,27 @@ public static class QualityScoreCommandBuilder
             acceleration,
             context.FrameSubsample,
             context.ReferenceFrameRate,
-            pairFrames) + (absoluteWindow ? windowSeeks is null ? ", sequential decode" : ", sought by identical frame times" : "");
+            pairFrames) + (absoluteWindow ? windowSeek is null ? ", sequential decode" : ", sought by identical frame times" : "");
         var scale =
             $"scale={referenceWidth}:{referenceHeight}:" +
             "flags=bicubic:in_range=auto:out_range=tv";
         var pixelFormat = v1 || context.ReferenceIsHdr && !context.HdrConvertedToSdr
             ? "yuv420p10le"
             : "yuv420p";
-        var distortedInputStart = absoluteWindow ? windowSeeks?.Candidate : InputSeek(
+        var distortedInputStart = absoluteWindow ? windowSeek : InputSeek(
             context.DistortedStartSeconds, context.MeasureDurationSeconds,
             context.ReferenceFrameRate, context.ReferenceContainerLeadSeconds);
         // A cut clip's reference must hold exactly the pictures the sample encoder cut: the first at
         // or after the window start. Snapping the seek to the frame grid moves that instant by up
         // to half a frame, and a picture inside the gap then shifts every pair by one.
-        var referenceInputStart = absoluteWindow ? windowSeeks?.Source : InputSeek(
+        var referenceInputStart = absoluteWindow ? windowSeek : InputSeek(
             context.ReferenceStartSeconds, context.MeasureDurationSeconds,
             context.ReferenceFrameRate,
             context.DistortedIsCutClip ? null : context.ReferenceContainerLeadSeconds);
         var distortedTimeline = completeFramePairing
             ? CompleteFrameTimeline(context.ReferenceFrameRate!.Value)
             : absoluteWindow
-            ? FrameWindowTimeline(FrameWindow(context, context.DistortedStartSeconds!.Value), context.ReferenceFrameRate!.Value, windowSeeks is not null)
+            ? FrameWindowTimeline(FrameWindow(context, context.DistortedStartSeconds!.Value), context.ReferenceFrameRate!.Value, windowSeek is not null)
             : TimelinePreparation(
                 context.DistortedStartSeconds,
                 distortedInputStart,
@@ -319,7 +319,7 @@ public static class QualityScoreCommandBuilder
         var referenceTimeline = completeFramePairing
             ? CompleteFrameTimeline(context.ReferenceFrameRate!.Value)
             : absoluteWindow
-            ? FrameWindowTimeline(FrameWindow(context, context.ReferenceStartSeconds!.Value), context.ReferenceFrameRate!.Value, windowSeeks is not null)
+            ? FrameWindowTimeline(FrameWindow(context, context.ReferenceStartSeconds!.Value), context.ReferenceFrameRate!.Value, windowSeek is not null)
             : TimelinePreparation(
                 context.ReferenceStartSeconds,
                 referenceInputStart,
@@ -372,6 +372,7 @@ public static class QualityScoreCommandBuilder
         // startup frames cannot contaminate the scored interval.
         if (distortedInputStart is > 0)
         {
+            AppendStoredTimeSeek(arguments, windowSeek);
             arguments.Add("-ss");
             arguments.Add(FormatSeconds(distortedInputStart.Value));
         }
@@ -385,6 +386,7 @@ public static class QualityScoreCommandBuilder
         // libvmaf; comparing against a stream-copied clip can start on an earlier keyframe.
         if (referenceInputStart is > 0)
         {
+            AppendStoredTimeSeek(arguments, windowSeek);
             arguments.Add("-ss");
             arguments.Add(FormatSeconds(referenceInputStart.Value));
         }
@@ -626,6 +628,11 @@ public static class QualityScoreCommandBuilder
                 arguments.AddRange(["-vaapi_device", DefaultRenderDevice]);
                 break;
         }
+    }
+
+    private static void AppendStoredTimeSeek(List<string> arguments, double? windowSeek)
+    {
+        if (windowSeek is not null) arguments.AddRange(["-seek_timestamp", "1"]);
     }
 
     private static void AppendInputAcceleration(List<string> arguments, VmafAcceleration acceleration)

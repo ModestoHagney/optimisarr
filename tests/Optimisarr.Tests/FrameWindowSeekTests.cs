@@ -16,18 +16,16 @@ public sealed class FrameWindowSeekTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private static string ProbeJson(string format = "matroska,webm", string codec = "h264", string average = "25/1",
-        string transfer = "bt709", string? start = "0.000000") =>
+        string transfer = "bt709") =>
         $$$"""
         {"streams":[{"index":0,"codec_type":"video","codec_name":"{{{codec}}}","width":1920,"height":1080,"pix_fmt":"yuv420p",
         "color_transfer":"{{{transfer}}}","r_frame_rate":"25/1","avg_frame_rate":"{{{average}}}","start_time":"0.042000","duration":"300.0"}],
-        "format":{"format_name":"{{{format}}}","duration":"300.0"{{{StartField(start)}}} } }
+        "format":{"format_name":"{{{format}}}","duration":"300.0","start_time":"0.000000"} }
         """;
 
-    private static string StartField(string? start) => start is null ? "" : $",\"start_time\":\"{start}\"";
-
     private static MediaProbeResult Probe(string format = "matroska,webm", string codec = "h264", string average = "25/1",
-        string transfer = "bt709", string? start = "0.000000") =>
-        MediaProbeService.Parse(ProbeJson(format, codec, average, transfer, start));
+        string transfer = "bt709") =>
+        MediaProbeService.Parse(ProbeJson(format, codec, average, transfer));
 
     // 25 fps in Matroska's millisecond time base, with the first picture at 42 ms.
     private static FramePresentationTimes Times(int count = Frames, long denominator = 1000) =>
@@ -54,7 +52,7 @@ public sealed class FrameWindowSeekTests : IDisposable
         MediaProbeResult[] uncertain =
         [
             Probe(format: "mov,mp4,m4a,3gp,3g2,mj2"), Probe(codec: "vc1"), Probe(average: "24/1"), Probe(average: "0/0"),
-            Probe(transfer: "smpte2084"), Probe(start: null),
+            Probe(transfer: "smpte2084"),
         ];
         Assert.All(uncertain, file =>
         {
@@ -71,7 +69,7 @@ public sealed class FrameWindowSeekTests : IDisposable
     public void Proof_needs_exactly_the_decoded_number_of_pictures_at_identical_distinct_times()
     {
         FrameWindowSeek? Prove(FramePresentationTimes? source, FramePresentationTimes? candidate, int decoded = Frames) =>
-            FrameWindowSeek.Prove(source, candidate, decoded, 0, 0);
+            FrameWindowSeek.Prove(source, candidate, decoded);
         var oneTickLate = Times() with { Ticks = [.. Times().Ticks.Select((tick, index) => index == 5_000 ? tick + 1 : tick)] };
         var repeated = Times() with { Ticks = [.. Times().Ticks.Select((tick, index) => index == 5_000 ? tick - 40 : tick)] };
 
@@ -86,14 +84,18 @@ public sealed class FrameWindowSeekTests : IDisposable
     }
 
     [Fact]
-    public void Each_input_seeks_half_a_frame_early_from_its_own_container_start()
+    public void Both_inputs_seek_half_a_frame_early_by_stored_time_whatever_their_containers_start_at()
     {
-        // The candidate's container starts with its picture, the source's with earlier audio (#671).
-        var command = Build(Late(FrameWindowSeek.Prove(Times(), Times(), Frames, 0, 0.042)));
+        // One file's container can start with its picture and the other's with earlier audio (#671),
+        // and ffprobe need not report the start the measuring FFmpeg uses. Neither may move the seek.
+        var command = Build(Late(FrameWindowSeek.Prove(Times(), Times(), Frames)) with
+        {
+            ReferenceContainerLeadSeconds = 0.065, DistortedContainerLeadSeconds = 0
+        });
 
         // Frame 6250 is at 250.042 s and the frame before it at 250.002 s.
-        Assert.Equal(["249.98", "250.022"], Seeks(command.Arguments));
-        Assert.True(command.Arguments.ToList().IndexOf("250.022") < command.Arguments.ToList().IndexOf("source.mkv"));
+        Assert.Equal(["250.022", "250.022"], Seeks(command.Arguments));
+        Assert.Equal(2, string.Join(' ', command.Arguments).Split("-seek_timestamp 1 -ss 250.022").Length - 1);
         Assert.Equal(2, command.FilterGraph.Split("trim=start_frame=0:end_frame=1000,settb=AVTB,setpts=N*40000").Length - 1);
         Assert.DoesNotContain("fps=", command.FilterGraph);
         Assert.Contains("sought", command.Preprocessing);
@@ -103,11 +105,12 @@ public sealed class FrameWindowSeekTests : IDisposable
     [Fact]
     public void Without_proof_or_at_the_start_of_the_file_both_inputs_decode_from_the_beginning()
     {
-        var seek = FrameWindowSeek.Prove(Times(), Times(), Frames, 0, 0);
+        var seek = FrameWindowSeek.Prove(Times(), Times(), Frames);
         var unproved = Build(Late(null));
         var first = Build(Late(seek) with { ReferenceStartSeconds = 0, DistortedStartSeconds = 0 });
 
         Assert.Empty(Seeks(unproved.Arguments));
+        Assert.DoesNotContain("-seek_timestamp", unproved.Arguments);
         Assert.Contains("trim=start_frame=6250:end_frame=7250", unproved.FilterGraph);
         Assert.Contains("sequential decode", unproved.Preprocessing);
         Assert.Empty(Seeks(first.Arguments));
@@ -117,7 +120,7 @@ public sealed class FrameWindowSeekTests : IDisposable
     [Fact]
     public void A_sought_window_reports_no_lead_in_decoding()
     {
-        var context = Late(FrameWindowSeek.Prove(Times(), Times(), Frames, 0, 0));
+        var context = Late(FrameWindowSeek.Prove(Times(), Times(), Frames));
         var command = Build(context);
         Assert.Same(command, VmafDecodeProgress.Prepare(command, context).Command);
     }

@@ -700,9 +700,7 @@ public sealed class VerificationService(
             var seek = FrameWindowSeek.Prove(
                 await timestamps.ReadPresentationTimesAsync(reference.Path, cancellationToken),
                 await timestamps.ReadPresentationTimesAsync(outputPath, cancellationToken),
-                decodedFrames,
-                originalProbe.ContainerStartSeconds!.Value,
-                outputProbe.ContainerStartSeconds!.Value);
+                decodedFrames);
             if (seek is not null)
             {
                 logger?.LogInformation(

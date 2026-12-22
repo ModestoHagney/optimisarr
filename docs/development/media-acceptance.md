@@ -494,14 +494,15 @@ probes are run for this deterministic path. Disposable cut clips retain their ow
 
 The server's final verification seeks to a sampled window only when all of these hold:
 
-- both files are MKV with a known constant frame rate and a known container start;
+- both files are MKV with a known constant frame rate;
 - neither file is VC-1, HDR or Dolby Vision;
 - the encode was not deinterlaced or noise-reduced, because those filters read earlier pictures;
 - both decoded counts are equal and match the number of video packets;
 - every video packet time is identical in both files, compared as stored without rounding.
 
-Each input then seeks to midway between the window's first picture and the one before it, less
-that file's own container start. The software confirmation uses the same seek. Every other pair
+Both inputs then seek to the same stored time, midway between the window's first picture and the
+one before it. `-seek_timestamp 1` stops FFmpeg adding each container's own start, which differs
+between files and is reported differently by FFmpeg versions when AAC audio has priming. The software confirmation uses the same seek. Every other pair
 decodes from the beginning, and the job log records which path was used and why. Remote workers
 do not use this seek.
 

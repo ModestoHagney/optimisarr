@@ -62,11 +62,8 @@ public sealed record FramePresentationTimes(long TimeBaseNumerator, long TimeBas
 public sealed class FrameWindowSeek
 {
     private readonly FramePresentationTimes _times;
-    private readonly double _sourceContainerStart;
-    private readonly double _candidateContainerStart;
 
-    private FrameWindowSeek(FramePresentationTimes times, double sourceContainerStart, double candidateContainerStart) =>
-        (_times, _sourceContainerStart, _candidateContainerStart) = (times, sourceContainerStart, candidateContainerStart);
+    private FrameWindowSeek(FramePresentationTimes times) => _times = times;
 
     /// <summary>
     /// Why these files must be decoded from the beginning, judged from what is already known about
@@ -89,21 +86,13 @@ public sealed class FrameWindowSeek
             return "HDR video is not sought";
         if (referenceUsesNeighbouringFrames)
             return "deinterlacing and noise reduction need the frames before the window";
-        if (files.Any(file => file.ContainerStartSeconds is null))
-            return "a file does not report where its container starts";
         return null;
     }
 
     /// <summary>Null unless both files hold exactly the decoded number of pictures, at identical and distinct times.</summary>
-    public static FrameWindowSeek? Prove(
-        FramePresentationTimes? source,
-        FramePresentationTimes? candidate,
-        int decodedFrames,
-        double sourceContainerStart,
-        double candidateContainerStart)
+    public static FrameWindowSeek? Prove(FramePresentationTimes? source, FramePresentationTimes? candidate, int decodedFrames)
     {
         if (source is null || candidate is null
-            || !double.IsFinite(sourceContainerStart) || !double.IsFinite(candidateContainerStart)
             || (source.TimeBaseNumerator, source.TimeBaseDenominator) != (candidate.TimeBaseNumerator, candidate.TimeBaseDenominator)
             // A packet need not be a picture. Only equal totals make packet time N the time of picture N.
             || source.Ticks.Count != decodedFrames
@@ -117,25 +106,24 @@ public sealed class FrameWindowSeek
             if (source.Ticks[index] <= source.Ticks[index - 1]) return null;
         }
 
-        return new(source, sourceContainerStart, candidateContainerStart);
+        return new(source);
     }
 
     /// <summary>
-    /// The input seek that makes this frame the first one decoded from each file, or null when the
-    /// window begins too close to the start of either file to need one.
+    /// The time to seek both files to so that this frame is the first one each produces, or null when
+    /// the window begins at the start and needs no seek. It is a time as the file stores it, so it is
+    /// only right with <c>-seek_timestamp 1</c>. FFmpeg otherwise adds the container's start, which
+    /// differs between files whose audio begins earlier, and which FFmpeg versions report differently
+    /// for the same file (-0.023 s or 0 with AAC priming), so correcting for it could land a frame out.
     /// </summary>
-    internal (double Source, double Candidate)? InputSeeksTo(long frame)
+    internal double? InputSeekTo(long frame)
     {
         if (frame <= 0 || frame >= _times.Ticks.Count) return null;
 
         // Halfway between this picture and the one before it, so FFmpeg's own rounding of the seek
         // cannot reach either picture.
-        var middle = (_times.Ticks[(int)frame - 1] + _times.Ticks[(int)frame]) / 2.0
+        var seconds = (_times.Ticks[(int)frame - 1] + _times.Ticks[(int)frame]) / 2.0
             * _times.TimeBaseNumerator / _times.TimeBaseDenominator;
-        // FFmpeg adds each container's own start to -ss. Audio that begins before the picture moves
-        // that start in one file and not the other, which would seek them to different frames.
-        var source = middle - _sourceContainerStart;
-        var candidate = middle - _candidateContainerStart;
-        return source > 0 && candidate > 0 ? (source, candidate) : null;
+        return seconds > 0 ? seconds : null;
     }
 }
